@@ -138,8 +138,13 @@ pub fn is_ipv4(target: &TargetAddr<'_>) -> bool {
 
 #[inline]
 pub async fn query_nip_io(addr: &SocketAddr) -> ResultType<SocketAddr> {
-    tokio::net::lookup_host(format!("{}.nip.io:{}", addr.ip(), addr.port()))
-        .await?
+    let addresses =
+        tokio::net::lookup_host(format!("{}.nip.io:{}", addr.ip(), addr.port())).await?;
+    select_ipv6_address(addresses)
+}
+
+fn select_ipv6_address(mut addresses: impl Iterator<Item = SocketAddr>) -> ResultType<SocketAddr> {
+    addresses
         .find(|x| x.is_ipv6())
         .context("Failed to get ipv6 from nip.io")
 }
@@ -216,17 +221,10 @@ pub async fn rebind_udp_for(
 
 #[cfg(test)]
 mod tests {
-    use std::net::ToSocketAddrs;
-
     use super::*;
 
     #[test]
     fn test_nat64() {
-        test_nat64_async();
-    }
-
-    #[tokio::main(flavor = "current_thread")]
-    async fn test_nat64_async() {
         assert_eq!(ipv4_to_ipv6("1.1.1.1".to_owned(), true), "1.1.1.1");
         assert_eq!(ipv4_to_ipv6("1.1.1.1".to_owned(), false), "1.1.1.1.nip.io");
         assert_eq!(
@@ -237,20 +235,13 @@ mod tests {
             ipv4_to_ipv6("rustdesk.com".to_owned(), false),
             "rustdesk.com"
         );
-        if ("rustdesk.com:80")
-            .to_socket_addrs()
-            .unwrap()
-            .next()
-            .unwrap()
-            .is_ipv6()
-        {
-            assert!(query_nip_io(&"1.1.1.1:80".parse().unwrap())
-                .await
-                .unwrap()
-                .is_ipv6());
-            return;
-        }
-        assert!(query_nip_io(&"1.1.1.1:80".parse().unwrap()).await.is_err());
+        // A native AAAA record for rustdesk.com does not imply DNS64 support.
+        // Test the address selection independently of external DNS/network state.
+        let v4: SocketAddr = "192.0.2.1:80".parse().unwrap();
+        let v6: SocketAddr = "[64:ff9b::c000:201]:80".parse().unwrap();
+        assert_eq!(select_ipv6_address([v4, v6].iter().copied()).unwrap(), v6);
+        assert!(select_ipv6_address([v4].iter().copied()).is_err());
+        assert!(select_ipv6_address(std::iter::empty()).is_err());
     }
 
     #[test]
